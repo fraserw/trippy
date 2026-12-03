@@ -734,7 +734,7 @@ class modelPSF:
         (a,b) = psf.shape
         if addNoise:
             if gain is not None:
-                psf+=np.random.randn(a,b)*np.sqrt(np.abs(psf)/float(gain) )
+                psf+=sci.randn(a,b)*np.sqrt(np.abs(psf)/float(gain) )
                 #old poisson experimenting
                 #psfg = (psf+bg)*gain
                 #psf = (np.random.poisson(np.clip(psfg,0,np.max(psfg))).astype('float64')/gain).astype(indata.dtype)
@@ -768,91 +768,16 @@ class modelPSF:
         return indata
 
 
-    def _lutStamp(self, sx, sy):
-        """
-        Return the lookup table shifted by an integer sub-pixel shift (sx, sy) and downsampled by repFact,
-        as used by plant() for the round PSF.
-
-        The result depends only on (sx, sy) and the lookup table, so it is cached and the cache is rebuilt
-        whenever self.lookupTable is replaced (e.g. by genLookupTable or restoring a PSF).
-        Do not modify the returned array in place. If you modify self.lookupTable in place rather than
-        replacing it, reset the cache with self._lutStampCache = None.
-        """
-        if getattr(self, '_lutStampCache', None) is None or getattr(self, '_lutStampSource', None) is not self.lookupTable:
-            self._lutStampCache = {}
-            self._lutStampSource = self.lookupTable
-        key = (sx, sy)
-        if key not in self._lutStampCache:
-            #shift the lookuptable right and up to account for the off-zero centroid
-            slu = np.copy(self.lookupTable)
-            (a,b) = slu.shape
-
-            if sx>0:
-                sec = slu[:,b-sx:]
-                slu[:,sx:] = slu[:,:b-sx]
-                slu[:,:sx] = sec
-            if sy>0:
-                sec = slu[a-sy:,:]
-                slu[sy:,:] = slu[:a-sy,:]
-                slu[:sy,:] = sec
-            self._lutStampCache[key] = downSample2d(slu,self.repFact)
-        return self._lutStampCache[key]
-
-
-    def _tsfStamp(self, sx, sy):
-        """
-        Return the pixel-resolution TSF stamp for an integer sub-pixel shift (sx, sy), as used by plant().
-
-        The stamp is the longPSF shifted by (sx, sy) sub-pixels, downsampled by repFact, with negative
-        pixels clipped to zero. It depends only on (sx, sy) and longPSF, so stamps are cached and the
-        cache is rebuilt whenever self.longPSF is replaced (e.g. by line() or restoring a PSF).
-        Do not modify the returned array in place. If you modify self.longPSF in place rather than
-        replacing it, reset the cache with self._tsfStampCache = None.
-        """
-        if getattr(self, '_tsfStampCache', None) is None or getattr(self, '_tsfStampSource', None) is not self.longPSF:
-            self._tsfStampCache = {}
-            self._tsfStampSource = self.longPSF
-        key = (sx, sy)
-        if key not in self._tsfStampCache:
-            lpsf = np.copy(self.longPSF)
-            (a,b) = lpsf.shape
-
-            #cubic interpolation doesn't do as good as the x10 subsampling
-            #quintic does just about as well, linear sucks
-            #f=sci.interpolate.interp2d(self.dx,self.dy,downSample2d(lpsf,self.repFact),kind='linear')
-            #psf=f(self.dx-float(sx)/self.repFact,self.dy-float(sy)/self.repFact)*amp
-
-            if sx>0:
-                sec = lpsf[:,b-sx:]
-                lpsf[:,sx:] = lpsf[:,:b-sx]
-                lpsf[:,:sx] = sec
-            if sy>0:
-                sec = lpsf[a-sy:,:]
-                lpsf[sy:,:] = lpsf[:a-sy,:]
-                lpsf[:sy,:] = sec
-            psf=downSample2d(lpsf,self.repFact)
-
-            #this is a cheat to handle the outer edges that can go negative after convolution
-            w=np.where(psf<0)
-            psf[w]=0.0
-            self._tsfStampCache[key] = psf
-        return self._tsfStampCache[key]
-
-
     def plant(self, x_in, y_in, amp_in, indata,
               useLinePSF=False, returnModel=False, verbose=False,
               addNoise=True, plantIntegerValues=False, gain=None, plantBoxWidth = None):
         """
-        Plant a star at coordinates x_in,y_in with total flux amp_in.
-
-        --amp_in is the total flux of each planted source: every PSF/TSF stamp is normalized to sum to 1
-        within the planting box (2*boxSize+1 pixels square) before being scaled by amp_in.
+        Plant a star at coordinates x_in,y_in with amplitude amp_in.
 
         --x_in, y_in, and amp_in can be individual values, or 1D arrays of values.
 
         -indata is the array in which you want to plant the source. Recommend passing as np.copy(indata)
-        -addNoise=True to add gaussian noise. gain variable must be set. Noise is added only to the pixels covered
-        by the planted stamps (2*boxSize+1 pixels square around each source).
+        -addNoise=True to add gaussian noise. gain variable must be set.
         -gain must be manually set if adding noise.
         -useLinePSF=True to use the TSF rather than the circular PSF.
         -returnModel=True to not actually plant in the data, but return an array of the same size containing the TSF or
@@ -873,176 +798,131 @@ class modelPSF:
 
         #t1 = time.time()
         (A,B) = indata.shape
-        bs = self.boxSize
-        stampWidth = 2*bs+1
+        bigIn = np.zeros((A+2*self.boxSize,B+2*self.boxSize),dtype=indata.dtype)
+        bigOut = np.zeros((A+2*self.boxSize,B+2*self.boxSize),dtype=indata.dtype)
 
-        if addNoise and gain is None:
-            print("Please set the gain variable before trying to plant with Poisson noise.")
-            raise TypeError
+        bigIn[self.boxSize:A+self.boxSize,self.boxSize:B+self.boxSize] = indata
 
-        #Pass 1: the image region covered by each source's (2*boxSize+1)^2 stamp, clipped to the image.
-        #Sources whose stamps fall entirely outside the image are skipped.
-        #Each region is (ry0,ry1,rx0,rx1,y0,x0) where (y0,x0) is the unclipped top-left of the stamp.
-        regions = []
-        srcIndex = []
+        if self.imData is not None:
+            origData = np.copy(self.imData)
+        else: origData = None
+
         for ii in range(len(x_in)):
-            y0,x0 = int(y_in[ii])-bs,int(x_in[ii])-bs
-            ry0,ry1 = max(0,y0),min(A,y0+stampWidth)
-            rx0,rx1 = max(0,x0),min(B,x0+stampWidth)
-            if ry0>=ry1 or rx0>=rx1:
-                continue
-            regions.append((ry0,ry1,rx0,rx1,y0,x0))
-            srcIndex.append(ii)
+            x,y,amp = x_in[ii],y_in[ii],amp_in[ii]
+            #t2 = time.time()
+            xint,yint = int(x)-self.boxSize,int(y)-self.boxSize
+            cx,cy = x-int(x)+self.boxSize,y-int(y)+self.boxSize
+            sx,sy = int(round((x-int(x))*self.repFact)),int(round((y-int(y))*self.repFact))
+            cut = np.copy(bigIn[self.boxSize+yint:yint+3*self.boxSize+1,self.boxSize+xint:self.boxSize+xint+3*self.boxSize+1])
 
-        #Pass 2: group stamps that overlap, so that each group can be built in its own small array.
-        #No image-sized arrays are allocated (allocating and touching them is slow).
-        groups = overlapGroups(regions,stampWidth)
 
-        model = np.zeros((A,B),dtype=indata.dtype) if returnModel else None
-
-        for g in groups:
-            by0 = min(regions[k][0] for k in g)
-            by1 = max(regions[k][1] for k in g)
-            bx0 = min(regions[k][2] for k in g)
-            bx1 = max(regions[k][3] for k in g)
-            gm = np.zeros((by1-by0,bx1-bx0),dtype=indata.dtype)
-            cov = np.zeros((by1-by0,bx1-bx0),dtype=bool) if len(g)>1 else None
-
-            #stamps are added in the original source order, as before
-            for k in g:
-                (ry0,ry1,rx0,rx1,y0,x0) = regions[k]
-                ii = srcIndex[k]
-                psf = self._plantStamp(x_in[ii],y_in[ii],amp_in[ii],useLinePSF,rf2,verbose)
-                gm[ry0-by0:ry1-by0,rx0-bx0:rx1-bx0] += psf[ry0-y0:ry1-y0,rx0-x0:rx1-x0]
-                if cov is not None:
-                    cov[ry0-by0:ry1-by0,rx0-bx0:rx1-bx0] = True
-
-            #Noise and integer rounding are applied only to the pixels covered by planted stamps, each pixel
-            #once, from the combined model of all overlapping stamps.
-            if cov is None:
-                if addNoise:
-                    gm += np.random.randn(*gm.shape)*np.sqrt(np.abs(gm)/float(gain))
-                if plantIntegerValues:
-                    gm[:] = np.round(gm)
-            elif addNoise or plantIntegerValues:
-                vals = gm[cov]
-                if addNoise:
-                    vals = vals + np.random.randn(vals.size)*np.sqrt(np.abs(vals)/float(gain))
-                if plantIntegerValues:
-                    vals = np.round(vals)
-                gm[cov] = vals
-
-            if returnModel:
-                if cov is None:
-                    model[by0:by1,bx0:bx1] = gm
-                else:
-                    model[by0:by1,bx0:bx1][cov] = gm[cov]
-                continue
-
-            if plantBoxWidth is not None and len(x_in) == 1:
-                #only add within the box of half-width plantBoxWidth around the (single) source
-                a = max(by0,int(y_in[0])-plantBoxWidth)
-                b = min(by1,int(y_in[0])+plantBoxWidth+1)
-                c = max(bx0,int(x_in[0])-plantBoxWidth)
-                d = min(bx1,int(x_in[0])+plantBoxWidth+1)
-                if a<b and c<d:
-                    indata[a:b,c:d] += gm[a-by0:b-by0,c-bx0:d-bx0]
-            elif cov is None:
-                indata[by0:by1,bx0:bx1] += gm
+            self.imData = cut
+            if type(cx)==type(1.0):
+                self._flatRadial(np.array([cx]),np.array([cy]))
             else:
-                view = indata[by0:by1,bx0:bx1]
-                view[cov] += gm[cov]
+                self._flatRadial(cx,cy)
+            if origData is not None:
+                self.imData = origData
+
+            #t2a = time.time()
+            if not useLinePSF:
+                ###original moffat profile creation
+                #don't need to shift this up and right because the _flatRadial function handles the moffat sub-pixel centering.
+                #moff=downSample2d(self.moffat(self.repRads),self.repFact)*amp
+                if self.lookupTable is not None:
+                    #(pa,pb)=moff.shape
+
+                    #shift the lookuptable right and up to account for the off-zero centroid
+                    slu = np.copy(self.lookupTable)
+                    (a,b) = slu.shape
+
+                    if sx>0:
+                        sec = slu[:,b-sx:]
+                        slu[:,sx:] = slu[:,:b-sx]
+                        slu[:,:sx] = sec
+                    if sy>0:
+                        sec = slu[a-sy:,:]
+                        slu[sy:,:] = slu[:a-sy,:]
+                        slu[:sy,:] = sec
+                    ###original lookup table creation
+                    #slu = downSample2d(slu,self.repFact)*amp*self.repFact*self.repFact
+
+                    ###this is a merger of the original moffat and lookup table lines above.
+                    ###results in a significant performance boost.
+
+                    psf = downSample2d(slu+self.moffat(self.repRads)/rf2,self.repFact)*amp*rf2
+
+                    ###original sum of lookup table and moffat profile.
+                    ###not needed in the newer performance boosted version.
+                    #psf = slu+moff
+                else:
+                    psf = moff
+                    if verbose: print("Lookup table is none. Just using Moffat profile.")
+            else:
+                lpsf = np.copy(self.longPSF)
+                (a,b) = lpsf.shape
+
+                #cubic interpolation doesn't do as good as the x10 subsampling
+                #quintic does just about as well, linear sucks
+                #f=sci.interpolate.interp2d(self.dx,self.dy,downSample2d(lpsf,self.repFact),kind='linear')
+                #psf=f(self.dx-float(sx)/self.repFact,self.dy-float(sy)/self.repFact)*amp
+
+
+                if sx>0:
+                    sec = lpsf[:,b-sx:]
+                    lpsf[:,sx:] = lpsf[:,:b-sx]
+                    lpsf[:,:sx] = sec
+                if sy>0:
+                    sec = lpsf[a-sy:,:]
+                    lpsf[sy:,:] = lpsf[:a-sy,:]
+                    lpsf[:sy,:] = sec
+                psf=downSample2d(lpsf,self.repFact)*amp
+
+                #this is a cheat to handle the outer edges that can go negative after convolution
+                w=np.where(psf<0)
+                psf[w]=0.0
+
+            bigOut[yint+self.boxSize:yint+3*self.boxSize+1,xint+self.boxSize:xint+3*self.boxSize+1]+=psf
 
         self.fitFluxCorr=1. #HACK! Could get rid of this in the future...
 
+        #t3 = time.time()
+        (a,b) = psf.shape
+        if addNoise:
+            if gain is not None:
+
+                bigOut+=sci.randn(bigOut.shape[0],bigOut.shape[1])*np.sqrt(np.abs(bigOut)/float(gain) )
+                #old poisson experimenting
+                #psfg = (psf+bg)*gain
+                #psf = (np.random.poisson(np.clip(psfg,0,np.max(psfg))).astype('float64')/gain).astype(indata.dtype)
+            else:
+                print("Please set the gain variable before trying to plant with Poisson noise.")
+                raise TypeError
+
+        if plantIntegerValues:
+            bigOut = np.round(bigOut)
+
+        #t4 = time.time()
+
+
         if returnModel:
-            return model
+            return bigOut[self.boxSize:A+self.boxSize,self.boxSize:B+self.boxSize]
+
+        if plantBoxWidth is not None and len(x_in) == 1:
+            x,y,amp = x_in,y_in,amp_in
+
+            a = max(0,int(y)-plantBoxWidth)
+            b = min(A,int(y)+plantBoxWidth+1)
+            c = max(0,int(x)-plantBoxWidth)
+            d = min(B,int(x)+plantBoxWidth+1)
+            indata[a:b,c:d] += bigOut[self.boxSize:A + self.boxSize, self.boxSize:B + self.boxSize][a:b,c:d]
+            #indata[int(y)-plantBoxWidth:int(y)+plantBoxWidth+1,int(x)-plantBoxWidth:int(x)+plantBoxWidth] += bigOut[self.boxSize:A + self.boxSize, self.boxSize:B + self.boxSize][int(y)-plantBoxWidth:int(y)+plantBoxWidth+1,int(x)-plantBoxWidth:int(x)+plantBoxWidth]
+        else:
+            indata+=bigOut[self.boxSize:A+self.boxSize, self.boxSize:B+self.boxSize]
+        #t5 = time.time()
+        #print(t5-t4,t4-t3,t3-t2a,t2a-t2,t2-t1)
         return indata
 
-
-    def _stampOffsets(self, x, y):
-        """
-        Supersampled row and column offsets (dY, dX) of a source's stamp grid from the source centre (x,y),
-        as used for the Moffat part of the stamp. Identical to the dY, dX that _flatRadial computes on a
-        (3*boxSize+1)^2 cut centred on the source.
-        """
-        bs = self.boxSize
-        xi,yi = int(x),int(y)
-        cx,cy = x-xi+bs,y-yi+bs
-        cxs = cx[0] if hasattr(cx,'__len__') else cx
-        cys = cy[0] if hasattr(cy,'__len__') else cy
-        ra = int(max(0,cys-bs))
-        rb = int(min(3*bs+1,cys+bs+1))
-        rc = int(max(0,cxs-bs))
-        rd = int(min(3*bs+1,cxs+bs+1))
-        dY = cys-np.arange(ra*self.repFact,rb*self.repFact)/float(self.repFact)
-        dX = cxs-np.arange(rc*self.repFact,rd*self.repFact)/float(self.repFact)
-        return dY,dX
-
-
-    def _stampsBatch(self, xs, ys, amps, useLinePSF=False):
-        """
-        Stamps for many sources at once, as used by the vectorized MCMC likelihoods.
-
-        Returns a list of (stamp, y0, x0) with the same values plant() would add for each source
-        (see _plantStamp), where (y0, x0) is the image position of the stamp's top-left pixel.
-        The Moffat parts of all round-PSF stamps are computed in one batched call.
-        """
-        bs = self.boxSize
-        rf2 = float(self.repFact*self.repFact)
-        n = len(xs)
-        out = []
-        if n == 0:
-            return out
-        if useLinePSF or self.lookupTable is None:
-            for i in range(n):
-                out.append((self._plantStamp(xs[i],ys[i],amps[i],useLinePSF,rf2), int(ys[i])-bs, int(xs[i])-bs))
-            return out
-
-        offs = [self._stampOffsets(xs[i],ys[i]) for i in range(n)]
-        if len(set(len(o[0]) for o in offs)) == 1 and len(set(len(o[1]) for o in offs)) == 1:
-            moffs = moffatStampsDownSampled(np.array([o[0] for o in offs]), np.array([o[1] for o in offs]),
-                                            self.alpha, self.beta, self.repFact)
-        else:
-            moffs = [moffatStampDownSampled(o[0],o[1],self.alpha,self.beta,self.repFact) for o in offs]
-        for i in range(n):
-            x,y = xs[i],ys[i]
-            xi,yi = int(x),int(y)
-            sx,sy = int(round((x-xi)*self.repFact)),int(round((y-yi)*self.repFact))
-            psf = self._lutStamp(sx,sy) + moffs[i]/rf2
-            out.append((psf*(amps[i]/np.sum(psf)), yi-bs, xi-bs))
-        return out
-
-
-    def _plantStamp(self, x, y, amp, useLinePSF, rf2, verbose=False):
-        """
-        The (2*boxSize+1)^2 pixel stamp of a single source at (x,y) with total flux amp, as planted by plant().
-        The stamp's top-left pixel is at image row int(y)-boxSize and column int(x)-boxSize.
-        """
-        bs = self.boxSize
-        xi,yi = int(x),int(y)
-        cx,cy = x-xi+bs,y-yi+bs
-        sx,sy = int(round((x-xi)*self.repFact)),int(round((y-yi)*self.repFact))
-
-        if not useLinePSF:
-            self.dY,self.dX = self._stampOffsets(x,y)
-
-            if self.lookupTable is not None:
-                #The lookup table and the Moffat profile are downsampled separately (downsampling is linear).
-                #The shifted, downsampled lookup table depends only on (sx,sy), so it is cached (see _lutStamp).
-                #moffatStampDownSampled evaluates the Moffat directly from the row/column offsets
-                #without building the supersampled radius and profile arrays.
-                psf = self._lutStamp(sx,sy) + moffatStampDownSampled(self.dY,self.dX,self.alpha,self.beta,self.repFact)/rf2
-            else:
-                psf = moff
-                if verbose: print("Lookup table is none. Just using Moffat profile.")
-        else:
-            #the TSF stamp depends only on the integer sub-pixel shift (sx,sy), so it is computed
-            #once per shift for the current longPSF and reused (see _tsfStamp).
-            psf = self._tsfStamp(sx,sy)
-
-        #normalize the stamp to unit flux so that amp is the total planted flux for both PSF and TSF
-        return psf*(amp/np.sum(psf))
 
 
     def remove(self,x,y,amp,data,useLinePSF=False):

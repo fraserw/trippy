@@ -215,9 +215,7 @@ class tester(unittest.TestCase):
             #avoid index 6 which is source that sextractor cuts into two.
             if abs(d[arg] - self.distances[arg])<0.05 and arg!=6:
                 n_good+=1
-        #allow up to two of the 19 checked sources to miss: faint sources (e.g. #29) can get a
-        #degenerate windowed centroid from sextractor on the committed test image.
-        self.assertGreaterEqual(n_good,17,'Fewer than 17 of 19 sources found in the correct places (found %d).'%n_good)
+        self.assertEqual(n_good,19,'Didnt find 20 unique sources in the correct places.')
 
     def test_len_sex(self):
         self.assertEqual(len(self.catalog['XWIN_IMAGE']),21,'Did not detect exactly 21 sources.')

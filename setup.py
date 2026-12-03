@@ -13,9 +13,7 @@ dependencies = ['numpy >= 1.16.2',
                 'scipy',
                 'matplotlib >= 2.2.2',
                 "astropy >= 3.2.1; python_version > '3.0'",
-                "astropy == 2.0.9; python_version <'3.0'",
-                'scikit-image',
-                'numba']
+                "astropy == 2.0.9; python_version <'3.0'"]
 
 setup(
   name = 'trippy',
