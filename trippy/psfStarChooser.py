@@ -92,7 +92,7 @@ class starChooser:
         if self.minGoodVal is not None:
             w = np.where(self.data<self.minGoodVal)
             mask[w] = 0
-        zscale = ZScaleInterval(nsamples=zscaleNsamp, contrast=zscaleContrast)
+        zscale = ZScaleInterval(zscaleNsamp, contrast=zscaleContrast)  # positional: kwarg renamed nsamples->n_samples in newer astropy
         (self.z1, self.z2) = zscale.get_limits(self.data[mask])
         self.normer=interval.ManualInterval(self.z1,self.z2)
 
