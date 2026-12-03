@@ -960,6 +960,60 @@ class modelPSF:
         return indata
 
 
+    def _stampOffsets(self, x, y):
+        """
+        Supersampled row and column offsets (dY, dX) of a source's stamp grid from the source centre (x,y),
+        as used for the Moffat part of the stamp. Identical to the dY, dX that _flatRadial computes on a
+        (3*boxSize+1)^2 cut centred on the source.
+        """
+        bs = self.boxSize
+        xi,yi = int(x),int(y)
+        cx,cy = x-xi+bs,y-yi+bs
+        cxs = cx[0] if hasattr(cx,'__len__') else cx
+        cys = cy[0] if hasattr(cy,'__len__') else cy
+        ra = int(max(0,cys-bs))
+        rb = int(min(3*bs+1,cys+bs+1))
+        rc = int(max(0,cxs-bs))
+        rd = int(min(3*bs+1,cxs+bs+1))
+        dY = cys-np.arange(ra*self.repFact,rb*self.repFact)/float(self.repFact)
+        dX = cxs-np.arange(rc*self.repFact,rd*self.repFact)/float(self.repFact)
+        return dY,dX
+
+
+    def _stampsBatch(self, xs, ys, amps, useLinePSF=False):
+        """
+        Stamps for many sources at once, as used by the vectorized MCMC likelihoods.
+
+        Returns a list of (stamp, y0, x0) with the same values plant() would add for each source
+        (see _plantStamp), where (y0, x0) is the image position of the stamp's top-left pixel.
+        The Moffat parts of all round-PSF stamps are computed in one batched call.
+        """
+        bs = self.boxSize
+        rf2 = float(self.repFact*self.repFact)
+        n = len(xs)
+        out = []
+        if n == 0:
+            return out
+        if useLinePSF or self.lookupTable is None:
+            for i in range(n):
+                out.append((self._plantStamp(xs[i],ys[i],amps[i],useLinePSF,rf2), int(ys[i])-bs, int(xs[i])-bs))
+            return out
+
+        offs = [self._stampOffsets(xs[i],ys[i]) for i in range(n)]
+        if len(set(len(o[0]) for o in offs)) == 1 and len(set(len(o[1]) for o in offs)) == 1:
+            moffs = moffatStampsDownSampled(np.array([o[0] for o in offs]), np.array([o[1] for o in offs]),
+                                            self.alpha, self.beta, self.repFact)
+        else:
+            moffs = [moffatStampDownSampled(o[0],o[1],self.alpha,self.beta,self.repFact) for o in offs]
+        for i in range(n):
+            x,y = xs[i],ys[i]
+            xi,yi = int(x),int(y)
+            sx,sy = int(round((x-xi)*self.repFact)),int(round((y-yi)*self.repFact))
+            psf = self._lutStamp(sx,sy) + moffs[i]/rf2
+            out.append((psf*(amps[i]/np.sum(psf)), yi-bs, xi-bs))
+        return out
+
+
     def _plantStamp(self, x, y, amp, useLinePSF, rf2, verbose=False):
         """
         The (2*boxSize+1)^2 pixel stamp of a single source at (x,y) with total flux amp, as planted by plant().
@@ -971,16 +1025,7 @@ class modelPSF:
         sx,sy = int(round((x-xi)*self.repFact)),int(round((y-yi)*self.repFact))
 
         if not useLinePSF:
-            #supersampled offsets of the stamp grid from the source centre. Identical to the dX, dY
-            #that _flatRadial computes on a (3*boxSize+1)^2 cut centred at (cx,cy).
-            cxs = cx[0] if hasattr(cx,'__len__') else cx
-            cys = cy[0] if hasattr(cy,'__len__') else cy
-            ra = int(max(0,cys-bs))
-            rb = int(min(3*bs+1,cys+bs+1))
-            rc = int(max(0,cxs-bs))
-            rd = int(min(3*bs+1,cxs+bs+1))
-            self.dY = cys-np.arange(ra*self.repFact,rb*self.repFact)/float(self.repFact)
-            self.dX = cxs-np.arange(rc*self.repFact,rd*self.repFact)/float(self.repFact)
+            self.dY,self.dX = self._stampOffsets(x,y)
 
             if self.lookupTable is not None:
                 #The lookup table and the Moffat profile are downsampled separately (downsampling is linear).

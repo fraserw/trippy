@@ -1,3 +1,4 @@
+import os
 import numpy as np
 from skimage.util.shape import view_as_windows
 
@@ -46,7 +47,34 @@ def _moffatStampNumpy(dY, dX, alpha, beta, repFact):
     return downSample2d((beta-1)*(np.pi*a2)*t**(-beta), repFact)
 
 try:
+    #set the environment variable TRIPPY_DISABLE_NUMBA=1 to force the numpy fallbacks (e.g. for testing)
+    if os.environ.get('TRIPPY_DISABLE_NUMBA', '').strip() not in ('', '0'):
+        raise ImportError('numba disabled by TRIPPY_DISABLE_NUMBA')
     import numba
+
+    @numba.njit(parallel=True, cache=True)
+    def _moffatStampsNumba(dYs, dXs, alpha, beta, repFact):
+        #batched version of _moffatStampNumba: one stamp per row of dYs/dXs. Same arithmetic per pixel.
+        a2 = alpha*alpha
+        ia2 = 1.0/a2
+        C = (beta-1)*(np.pi*a2)
+        n = dYs.shape[0]
+        nY = dYs.shape[1]//repFact
+        nX = dXs.shape[1]//repFact
+        out = np.zeros((n, nY, nX))
+        isf2 = 1.0/(repFact*repFact)
+        for p in numba.prange(n*nY):
+            w = p//nY
+            I = p - w*nY
+            for k in range(repFact):
+                y2 = dYs[w, I*repFact+k]*dYs[w, I*repFact+k]*ia2
+                for J in range(nX):
+                    s = 0.0
+                    for l in range(repFact):
+                        x = dXs[w, J*repFact+l]
+                        s += (1.0 + y2 + x*x*ia2)**(-beta)
+                    out[w, I, J] += s
+        return out*(C*isf2)
 
     @numba.njit(parallel=True, cache=True)
     def _moffatStampNumba(dY, dX, alpha, beta, repFact):
@@ -177,3 +205,17 @@ class line:
 
     def __call__(self,x):
         return self.m*x+self.b
+
+
+def moffatStampsDownSampled(dYs, dXs, alpha, beta, repFact):
+    """
+    Batched moffatStampDownSampled: dYs and dXs are 2D arrays with one set of supersampled row/column
+    offsets per source. Returns an array of shape (n, len(dY)/repFact, len(dX)/repFact) whose entries are
+    identical to calling moffatStampDownSampled for each source. Uses one parallel numba call when numba is
+    available, and a loop over sources with the numpy version otherwise.
+    """
+    dYs = np.ascontiguousarray(dYs, dtype=np.float64)
+    dXs = np.ascontiguousarray(dXs, dtype=np.float64)
+    if HAVE_NUMBA:
+        return _moffatStampsNumba(dYs, dXs, float(alpha), float(beta), int(repFact))
+    return np.array([_moffatStampNumpy(dYs[i], dXs[i], alpha, beta, repFact) for i in range(len(dYs))])

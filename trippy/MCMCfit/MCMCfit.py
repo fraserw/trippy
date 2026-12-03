@@ -177,6 +177,73 @@ def lnprobDouble(r,dat,lims,psf,ue,useLinePSF,verbose=False):
     return chi
 
 
+def _windowResidual(datWin, lims, stamps):
+    """
+    Data minus the planted stamps, within the fitting window lims=(ai,bi,ci,di).
+    stamps is a list of (stamp, y0, x0) as returned by modelPSF._stampsBatch, subtracted in order.
+    Gives the same values as psf.remove() followed by slicing to the window.
+    """
+    (ai,bi,ci,di) = lims
+    diff = np.array(datWin, copy=True)
+    for (st,y0,x0) in stamps:
+        w = st.shape[0]
+        r0,r1 = max(ai,y0),min(bi,y0+w)
+        c0,c1 = max(ci,x0),min(di,x0+w)
+        if r0<r1 and c0<c1:
+            #cast to the data type first, as plant() does when it builds the model
+            diff[r0-ai:r1-ai,c0-ci:c1-ci] -= st[r0-y0:r1-y0,c0-x0:c1-x0].astype(diff.dtype)
+    return diff
+
+
+def lnprob_vec(R, datWin, lims, psf, ue2Win, useLinePSF, shape, verbose=False, other=None):
+    """
+    Vectorized version of lnprob for emcee (vectorize=True): R has one row per walker, either (x,y,amp)
+    or (x,y) with the amplitude taken from other[2]. All walkers' stamps are computed in one batch
+    (psf._stampsBatch). Returns the same values as lnprob.
+    datWin and ue2Win are the data and squared uncertainties within the fitting window lims, and shape is
+    the shape of the full data array (for the bounds check).
+    """
+    R = np.atleast_2d(R)
+    n = R.shape[0]
+    psf.nForFitting += n
+    xs,ys = R[:,0],R[:,1]
+    amps = R[:,2] if R.shape[1] == 3 else np.full(n, other[2], dtype=float)
+    (a,b) = shape
+    ok = (amps > 0) & (xs < b) & (xs > 0) & (ys > 0) & (ys < a)
+    out = np.full(n, -np.inf)
+    idx = np.where(ok)[0]
+    stamps = psf._stampsBatch(xs[idx], ys[idx], amps[idx], useLinePSF)
+    for k,i in enumerate(idx):
+        diff = _windowResidual(datWin, lims, [stamps[k]])
+        out[i] = -0.5*np.sum(diff**2/ue2Win)
+        if verbose: print('{:6d} {:8.3f} {:8.3f} {:8.3f} {:10.3f}'.format(psf.nForFitting,xs[i],ys[i],amps[i],out[i]))
+    return out
+
+
+def lnprobDouble_vec(R, datWin, lims, psf, ue2Win, useLinePSF, shape, verbose=False):
+    """
+    Vectorized version of lnprobDouble for emcee (vectorize=True): R has one row (X,Y,AMP,x,y,amp) per walker.
+    """
+    R = np.atleast_2d(R)
+    n = R.shape[0]
+    psf.nForFitting += n
+    (A,B) = shape
+    X,Y,AMP,x,y,amp = [R[:,j] for j in range(6)]
+    ok = ((amp > 0) & (AMP > 0) & (X >= 0) & (X <= B) & (x >= 0) & (x <= B) &
+          (Y >= 0) & (Y <= A) & (y >= 0) & (y <= A))
+    out = np.full(n, -np.inf)
+    idx = np.where(ok)[0]
+    m = len(idx)
+    stamps = psf._stampsBatch(np.concatenate([X[idx],x[idx]]), np.concatenate([Y[idx],y[idx]]),
+                              np.concatenate([AMP[idx],amp[idx]]), useLinePSF)
+    for k,i in enumerate(idx):
+        diff = _windowResidual(datWin, lims, [stamps[k], stamps[m+k]])
+        out[i] = -0.5*np.sum(diff**2/ue2Win)
+        if verbose:
+            print('{:6d} {: 8.3f} {: 8.3f} {: 8.3f} {: 8.3f} {: 8.3f} {: 8.3f} {: 10.3f}'.format(psf.nForFitting,x[i],y[i],amp[i],X[i],Y[i],AMP[i],out[i]))
+    return out
+
+
 class LSfitter(object):
 
     def __init__(self,psf,imageData):
@@ -363,7 +430,11 @@ class MCMCfitter:
             r0 = np.array(r0)
 
             #fit first using input best guess amplitude
-            sampler = emcee.EnsembleSampler(nWalkers,nDim,lnprob,args=[dat,(ai,bi,ci,di),self.psf,ue,useLinePSF,verbose,(-1,-1,m_in)])
+            #all walkers are evaluated in one call (vectorize=True); see lnprob_vec
+            datWin = dat[ai:bi,ci:di]
+            ue2Win = ue[ai:bi,ci:di]**2
+            sampler = emcee.EnsembleSampler(nWalkers,nDim,lnprob_vec,vectorize=True,
+                                            args=[datWin,(ai,bi,ci,di),self.psf,ue2Win,useLinePSF,dat.shape,verbose,(-1,-1,m_in)])
             print("Executing xy burn-in... this may take a while.")
             pos, prob, state = sampler.run_mcmc(r0, nBurn)#, 10)
             sampler.reset()
@@ -418,7 +489,8 @@ class MCMCfitter:
             r0=np.array(r0)
 
 
-            sampler=emcee.EnsembleSampler(nWalkers,nDim,lnprob,args=[dat,(ai,bi,ci,di),self.psf,ue,useLinePSF,verbose])
+            sampler=emcee.EnsembleSampler(nWalkers,nDim,lnprob_vec,vectorize=True,
+                                          args=[datWin,(ai,bi,ci,di),self.psf,ue2Win,useLinePSF,dat.shape,verbose])
             print("Executing xy-amp burn-in... this may take a while.")
             pos, prob, state=sampler.run_mcmc(r0,nBurn)
             sampler.reset()
@@ -487,7 +559,10 @@ class MCMCfitter:
             self.residual = self.psf.remove(bp[3],bp[4],bp[5],self.residual,useLinePSF=self.useLinePSF)
         elif b == 1:
             self.residual = None
-        self.fitFlux = np.sum(self.psf.model)*self.psf.fitFluxCorr
+        #psf.model is set by psf.remove(). The vectorized likelihoods don't call remove(), so it may not exist
+        #for the intermediate (xy-only or amplitude-only) stages, where it was never meaningful.
+        model = getattr(self.psf,'model',None)
+        self.fitFlux = np.sum(model)*self.psf.fitFluxCorr if model is not None else None
 
         uncert=[]
         for ii in range(b):
@@ -577,7 +652,10 @@ class MCMCfitter:
                                                                                                m_in*0.4*bRat_in]))
         r0=np.array(r0)
 
-        sampler = emcee.EnsembleSampler(nWalkers,nDim,lnprobDouble,args=[dat,(ai,bi,ci,di),self.psf,ue,self.useLinePSF,verbose])
+        #all walkers are evaluated in one call (vectorize=True); see lnprobDouble_vec
+        sampler = emcee.EnsembleSampler(nWalkers,nDim,lnprobDouble_vec,vectorize=True,
+                                        args=[dat[ai:bi,ci:di],(ai,bi,ci,di),self.psf,ue[ai:bi,ci:di]**2,
+                                              self.useLinePSF,dat.shape,verbose])
         pos, prob, state = sampler.run_mcmc(r0,nBurn)
         sampler.reset()
         pos, prob, state = sampler.run_mcmc(pos, nStep, rstate0=state)
