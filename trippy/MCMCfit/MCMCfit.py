@@ -101,6 +101,24 @@ def lnprob(r,dat,lims,psf,ue,useLinePSF, verbose=False, other=None):
     return chi
 
 
+def lnprob_amp(r, datCut, unitModelCut, ue2Cut, psf, verbose=False, inBounds=True):
+    """
+    Likelihood for the amplitude-only stage, where x and y are fixed.
+
+    The model is linear in amplitude, so the unit-flux model (psf.plant with amp=1) is computed once by the
+    caller and scaled here, instead of re-planting the source for every walker and step.
+    datCut, unitModelCut and ue2Cut are the data, unit-flux model and squared uncertainties within the
+    fitting window.
+    """
+    psf.nForFitting+=1
+    amp = r[0]
+    if amp <= 0 or not inBounds: return -np.inf
+    diff = datCut - amp*unitModelCut
+    chi = -0.5*np.sum(diff**2/ue2Cut)
+    if verbose: print('{:6d} {:8.3f} {:10.3f}'.format(psf.nForFitting,amp,chi))
+    return chi
+
+
 def lnprob_varRateAngle(r,dat,lims,psf,ue,useLinePSF, exptime, pixScale, verbose=False):
     """
     for now because I am lazy, rates, exptime, and pixScale should be given in "/hr, seconds, and "/pix
@@ -369,8 +387,15 @@ class MCMCfitter:
 
             #now fit the amplitude using the best-fit x,y from above
             #could probably cut the nBurn and nStep numbers down by a factor of 2
-            sampler = emcee.EnsembleSampler(nWalkers, nDim, lnprob,
-                                            args=[dat, (ai, bi, ci, di), self.psf, ue, useLinePSF, verbose, (x, y, -1)])
+            #x and y are fixed in this stage and the model is linear in amplitude, so compute the unit-flux
+            #model once and let lnprob_amp scale it (see lnprob_amp).
+            (a,b) = dat.shape
+            inBounds = (0 < x < b) and (0 < y < a)
+            unitModelCut = self.psf.plant(x, y, 1.0, np.zeros_like(dat), useLinePSF=useLinePSF,
+                                          addNoise=False, returnModel=True)[ai:bi, ci:di]
+            sampler = emcee.EnsembleSampler(nWalkers, nDim, lnprob_amp,
+                                            args=[dat[ai:bi, ci:di], unitModelCut, ue[ai:bi, ci:di]**2, self.psf,
+                                                  verbose, inBounds])
             print("Executing amplitude burn-in... this may take a while.")
             pos, prob, state = sampler.run_mcmc(r0, max(int(nBurn/2),10))
             sampler.reset()
