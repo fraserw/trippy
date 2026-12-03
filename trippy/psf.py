@@ -734,7 +734,7 @@ class modelPSF:
         (a,b) = psf.shape
         if addNoise:
             if gain is not None:
-                psf+=sci.randn(a,b)*np.sqrt(np.abs(psf)/float(gain) )
+                psf+=np.random.randn(a,b)*np.sqrt(np.abs(psf)/float(gain) )
                 #old poisson experimenting
                 #psfg = (psf+bg)*gain
                 #psf = (np.random.poisson(np.clip(psfg,0,np.max(psfg))).astype('float64')/gain).astype(indata.dtype)
@@ -891,7 +891,7 @@ class modelPSF:
         if addNoise:
             if gain is not None:
 
-                bigOut+=sci.randn(bigOut.shape[0],bigOut.shape[1])*np.sqrt(np.abs(bigOut)/float(gain) )
+                bigOut+=np.random.randn(bigOut.shape[0],bigOut.shape[1])*np.sqrt(np.abs(bigOut)/float(gain) )
                 #old poisson experimenting
                 #psfg = (psf+bg)*gain
                 #psf = (np.random.poisson(np.clip(psfg,0,np.max(psfg))).astype('float64')/gain).astype(indata.dtype)
