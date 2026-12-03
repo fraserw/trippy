@@ -29,6 +29,20 @@ import pickle
 from scipy import optimize as opti
 import pylab as pyl
 
+
+def _initialFluxGuess(bgSubData, x, y, fitWidth):
+    """
+    Starting estimate of a source's total flux: the sum of the background-subtracted data
+    within +-fitWidth pixels of (x, y). psf.plant normalizes models to unit flux, so the
+    fitted amplitude is a total flux and this sum is the natural first guess.
+    """
+    (A, B) = bgSubData.shape
+    ai = max(0, int(y) - fitWidth)
+    bi = min(A, int(y) + fitWidth + 1)
+    ci = max(0, int(x) - fitWidth)
+    di = min(B, int(x) + fitWidth + 1)
+    return np.sum(bgSubData[ai:bi, ci:di])
+
 def resid(p,cutout,psf,boxWidth = 7,useLinePSF = False,verbose=False):
     (x,y,m) = p
     xt,yt = int(x),int(y)
@@ -190,10 +204,7 @@ class LSfitter(object):
         else:
             dmbg = dat - bg
         if m_in==-1.:
-            if useLinePSF:
-                m_in = self.psf.repFact*self.psf.repFact*np.sum(dat)/np.sum(self.psf.longPSF)
-            else:
-                m_in = self.psf.repFact*self.psf.repFact*np.sum(dat)/np.sum(self.psf.fullPSF)
+            m_in = _initialFluxGuess(dmbg, x_in, y_in, fitWidth)
 
 
         lsqf = opti.leastsq(resid,(x_in,y_in,m_in),args=(dmbg,self.psf,fitWidth,useLinePSF,verbose),maxfev=1000,ftol=ftol)
@@ -233,10 +244,7 @@ class LSfitter(object):
         else:
             dmbg = dat - bg
         if m_in==-1.:
-            if useLinePSF:
-                m_in = self.psf.repFact*self.psf.repFact*np.sum(dat)/np.sum(self.psf.longPSF)
-            else:
-                m_in = self.psf.repFact*self.psf.repFact*np.sum(dat)/np.sum(self.psf.fullPSF)
+            m_in = _initialFluxGuess(dmbg, (x_in+X_in)/2., (y_in+Y_in)/2., fitWidth)/(1.+bRat_in)
 
 
         lsqf = opti.leastsq(resid2,(x_in,y_in,m_in,X_in,Y_in,m_in*bRat_in),args=(dmbg,self.psf,fitWidth,useLinePSF,verbose),maxfev=1000,ftol=ftol)
@@ -326,10 +334,7 @@ class MCMCfitter:
 
 
         if m_in==-1.:
-            if useLinePSF:
-                m_in = self.psf.repFact*self.psf.repFact*np.sum(dat)/np.sum(self.psf.longPSF)
-            else:
-                m_in = self.psf.repFact*self.psf.repFact*np.sum(dat)/np.sum(self.psf.fullPSF)
+            m_in = _initialFluxGuess(dat, x_in, y_in, fitWidth)
 
         if not fitRateAngle:
 
@@ -536,10 +541,7 @@ class MCMCfitter:
 
 
         if m_in == -1.:
-            if useLinePSF:
-                m_in = np.sum(dat)/np.sum(self.psf.longPSF)
-            else:
-                m_in = np.sum(dat)/np.sum(self.psf.fullPSF)
+            m_in = _initialFluxGuess(dat, (x_in+X_in)/2., (y_in+Y_in)/2., fitWidth)/(1.+bRat_in)
 
         nDim=6
         r0=[]

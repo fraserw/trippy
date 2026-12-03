@@ -772,7 +772,10 @@ class modelPSF:
               useLinePSF=False, returnModel=False, verbose=False,
               addNoise=True, plantIntegerValues=False, gain=None, plantBoxWidth = None):
         """
-        Plant a star at coordinates x_in,y_in with amplitude amp_in.
+        Plant a star at coordinates x_in,y_in with total flux amp_in.
+
+        --amp_in is the total flux of each planted source: every PSF/TSF stamp is normalized to sum to 1
+        within the planting box (2*boxSize+1 pixels square) before being scaled by amp_in.
 
         --x_in, y_in, and amp_in can be individual values, or 1D arrays of values.
 
@@ -850,7 +853,7 @@ class modelPSF:
                     ###this is a merger of the original moffat and lookup table lines above.
                     ###results in a significant performance boost.
 
-                    psf = downSample2d(slu+self.moffat(self.repRads)/rf2,self.repFact)*amp*rf2
+                    psf = downSample2d(slu+self.moffat(self.repRads)/rf2,self.repFact)
 
                     ###original sum of lookup table and moffat profile.
                     ###not needed in the newer performance boosted version.
@@ -876,11 +879,14 @@ class modelPSF:
                     sec = lpsf[a-sy:,:]
                     lpsf[sy:,:] = lpsf[:a-sy,:]
                     lpsf[:sy,:] = sec
-                psf=downSample2d(lpsf,self.repFact)*amp
+                psf=downSample2d(lpsf,self.repFact)
 
                 #this is a cheat to handle the outer edges that can go negative after convolution
                 w=np.where(psf<0)
                 psf[w]=0.0
+
+            #normalize the stamp to unit flux so that amp is the total planted flux for both PSF and TSF
+            psf = psf*(amp/np.sum(psf))
 
             bigOut[yint+self.boxSize:yint+3*self.boxSize+1,xint+self.boxSize:xint+3*self.boxSize+1]+=psf
 
