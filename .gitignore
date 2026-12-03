@@ -9,3 +9,4 @@ sandbox/*
 .idea/*
 MikeTest/*
 tutorial/*fits
+__pycache__/
