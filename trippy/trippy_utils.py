@@ -39,6 +39,102 @@ def downSample2d(arr,sf):
     return windows.sum(3).sum(2)*isf2
 
 
+def _moffatStampNumpy(dY, dX, alpha, beta, repFact):
+    """numpy fallback for moffatStampDownSampled."""
+    a2 = alpha*alpha
+    t = 1. + (dY*dY/a2)[:, None] + (dX*dX/a2)[None, :]
+    return downSample2d((beta-1)*(np.pi*a2)*t**(-beta), repFact)
+
+try:
+    import numba
+
+    @numba.njit(parallel=True, cache=True)
+    def _moffatStampNumba(dY, dX, alpha, beta, repFact):
+        a2 = alpha*alpha
+        ia2 = 1.0/a2
+        C = (beta-1)*(np.pi*a2)
+        nY = dY.size//repFact
+        nX = dX.size//repFact
+        out = np.zeros((nY, nX))
+        isf2 = 1.0/(repFact*repFact)
+        for I in numba.prange(nY):
+            for k in range(repFact):
+                y2 = dY[I*repFact+k]*dY[I*repFact+k]*ia2
+                for J in range(nX):
+                    s = 0.0
+                    for l in range(repFact):
+                        x = dX[J*repFact+l]
+                        s += (1.0 + y2 + x*x*ia2)**(-beta)
+                    out[I, J] += s
+        return out*(C*isf2)
+
+    HAVE_NUMBA = True
+except ImportError:
+    HAVE_NUMBA = False
+
+
+def overlapGroups(regions, width):
+    """
+    Group rectangular regions that overlap, directly or through other regions.
+
+    regions: sequence whose items start with (row0, row1, col0, col1) (half-open), each at most
+             width x width in size.
+    Returns a list of groups, each a sorted list of indices into regions; groups are ordered by
+    their first index. Uses a grid hash with cell size width, so it scales linearly with the
+    number of regions.
+    """
+    n = len(regions)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    cells = {}
+    for i, r in enumerate(regions):
+        cells.setdefault((r[0]//width, r[2]//width), []).append(i)
+
+    for (cy, cx), members in cells.items():
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                others = cells.get((cy+dy, cx+dx))
+                if not others:
+                    continue
+                for i in members:
+                    ri = regions[i]
+                    for j in others:
+                        if j <= i:
+                            continue
+                        rj = regions[j]
+                        if ri[0] < rj[1] and rj[0] < ri[1] and ri[2] < rj[3] and rj[2] < ri[3]:
+                            pi, pj = find(i), find(j)
+                            if pi != pj:
+                                parent[max(pi, pj)] = min(pi, pj)
+
+    groups = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
+    return sorted(groups.values(), key=lambda g: g[0])
+
+
+def moffatStampDownSampled(dY, dX, alpha, beta, repFact):
+    """
+    Moffat profile evaluated on the supersampled grid of offsets dY (rows) x dX (columns),
+    then downsampled by repFact (block mean), i.e. identical to
+        downSample2d(modelPSF.moffat(sqrt(dY[:,None]**2 + dX[None,:]**2)), repFact)
+    but without building the full supersampled radius and profile arrays.
+    Uses a parallel numba kernel when numba is installed, numpy otherwise.
+    NOTE: the profile formula must match modelPSF.moffat().
+    """
+    dY = np.ascontiguousarray(dY, dtype=np.float64)
+    dX = np.ascontiguousarray(dX, dtype=np.float64)
+    if HAVE_NUMBA:
+        return _moffatStampNumba(dY, dX, float(alpha), float(beta), int(repFact))
+    return _moffatStampNumpy(dY, dX, alpha, beta, repFact)
+
+
 
 """
 try:
